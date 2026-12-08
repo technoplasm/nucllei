@@ -42,7 +42,7 @@ from nucllei.env import (
     WEBUI_AUTH_COOKIE_SECURE,
 )
 from nucllei.utils.misc import parse_duration
-from nucllei.utils.auth import get_password_hash, create_token
+from nucllei.utils.auth import get_password_hash, create_token, set_session_cookie
 from nucllei.utils.webhook import post_webhook
 
 from nucllei.env import SRC_LOG_LEVELS, GLOBAL_LOG_LEVEL
@@ -418,14 +418,7 @@ class OAuthManager:
                 default_permissions=request.app.state.config.USER_PERMISSIONS,
             )
 
-        # Set the cookie token
-        response.set_cookie(
-            key="token",
-            value=jwt_token,
-            httponly=True,  # Ensures the cookie is not accessible via JavaScript
-            samesite=WEBUI_AUTH_COOKIE_SAME_SITE,
-            secure=WEBUI_AUTH_COOKIE_SECURE,
-        )
+        set_session_cookie(response, jwt_token)
 
         if ENABLE_OAUTH_SIGNUP.value:
             oauth_id_token = token.get("id_token")

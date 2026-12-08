@@ -1,5 +1,6 @@
 import { apiFetch } from '$lib/apis/fetch';
 import { WEBUI_API_BASE_URL } from '$lib/constants';
+import { tabPresence } from '$lib/utils/tab-presence';
 
 // pending 画面の配備先固有メッセージ(#59)。無ければ { content: null }
 export const getPendingMessage = async (): Promise<{ content: string | null }> => {
@@ -320,6 +321,8 @@ export const userSignUp = async (
 
 export const userSignOut = async () => {
 	let error = null;
+	// このタブはもうログインしていない — 他のタブの問い合わせに答えない(tab-presence.ts)
+	tabPresence.clearMark();
 
 	await apiFetch(`${WEBUI_API_BASE_URL}/auths/signout`, {
 		method: 'GET',

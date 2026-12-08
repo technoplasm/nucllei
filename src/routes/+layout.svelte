@@ -29,6 +29,7 @@
 	import { getBackendConfig } from '$lib/apis';
 	import { SESSION_EXPIRED_FLAG, startIdleWatch } from '$lib/apis/fetch';
 	import { getSessionUser } from '$lib/apis/auths';
+	import { tabPresence, revokeStaleSession } from '$lib/utils/tab-presence';
 	import { setFallbackHandler } from '$lib/utils/completion-streams';
 	import { clearMessageProgress, setToolProgress } from '$lib/stores/tool-progress.svelte';
 	import { clearLiveUsage } from '$lib/stores/live-usage.svelte';
@@ -50,6 +51,11 @@
 	setContext('i18n', i18n);
 
 	const bc = new BroadcastChannel('active-tab-channel');
+
+	// LLENS のタブが 0 枚になった後に開いたタブはサインアウト済みにする(共用端末の対策、
+	// src/lib/utils/tab-presence.ts)。ほかのタブからの「生きているか」の問い合わせには
+	// 読み込み直後から答えられるようにしておく(答えるのはログインを確かめた後だけ)。
+	tabPresence.listen();
 
 	let { children } = $props();
 
@@ -171,6 +177,20 @@
 		// Add event listener for visibility state changes
 		document.addEventListener('visibilitychange', handleVisibilityChange);
 
+		// bfcache から戻った(同じタブで別のサイトへ移って「戻る」)ときは読み込み直しが
+		// 起きないので、ここで問い合わせからやり直す — 離れていた間に LLENS のタブが 0 枚に
+		// なっていたら、戻った画面を使わせずにサインアウトする
+		window.addEventListener('pageshow', async (event) => {
+			if (!event.persisted || !tabPresence.isConfirmed()) {
+				return;
+			}
+			if ((await tabPresence.check({ ignoreMark: true })) === 'alone') {
+				tabPresence.clearMark();
+				await revokeStaleSession();
+				location.href = '/auth';
+			}
+		});
+
 		// Call visibility change handler initially to set state on load
 		handleVisibilityChange();
 
@@ -216,15 +236,28 @@
 				const currentUrl = `${window.location.pathname}${window.location.search}`;
 				const encodedUrl = encodeURIComponent(currentUrl);
 
+				// LLENS のタブがほかに 1 枚も無ければ(このタブに印が無く、問い合わせに誰も
+				// 答えない)、cookie が残っていても使わずにサインアウトする(tab-presence.ts)
+				const presence = await tabPresence.check({
+					onAuthPage: $page.url.pathname === '/auth'
+				});
+
 				// llens(#70 B1): セッションは httpOnly cookie に一本化 — token の有無を JS から
-				// 判定できないので、常に /auths/(me)を叩いて cookie セッションの生死で分岐する
-				const sessionUser = await getSessionUser().catch(() => null);
+				// 判定できないので、/auths/(me)を叩いて cookie セッションの生死で分岐する
+				let sessionUser = null;
+				if (presence === 'alone') {
+					await revokeStaleSession();
+				} else {
+					sessionUser = await getSessionUser().catch(() => null);
+				}
 
 				if (sessionUser) {
+					tabPresence.markSignedIn();
 					// Save Session User to Store
 					// (config は上の 1 回目でセッション cookie 付きで取れている — 取り直さない)
 					await user.set(sessionUser);
 				} else {
+					tabPresence.clearMark();
 					// 未ログイン or セッション失効。旧 localStorage token は移行残骸として掃除
 					localStorage.removeItem('token');
 					if ($page.url.pathname !== '/auth') {

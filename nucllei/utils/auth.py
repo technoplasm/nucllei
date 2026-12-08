@@ -4,7 +4,7 @@ import uuid
 import jwt
 
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pytz import UTC
 from typing import Optional, Union
 
@@ -167,6 +167,29 @@ def session_renew_step_seconds(lifetime: float) -> float:
     return min(SESSION_RENEW_STEP_MAX_SECONDS, lifetime / 10)
 
 
+def set_session_cookie(response: Response, token: str) -> None:
+    """ログインの `token` cookie を書く。発行箇所(signin / signup / 信頼ヘッダ / LDAP /
+    OAuth / 延命)はすべてこれを通す。
+
+    **セッション cookie**(`Expires` / `Max-Age` を付けない)— ブラウザが終了したら消える。
+    共用端末でサインアウトせずにブラウザを閉じても、次の人が前の人のまま入れないように。
+    token(JWT)の `exp` と `SESSION_IDLE_TIMEOUT` による無操作での失効はサーバ側で別に効く
+    (cookie の寿命はそれより長くも短くもしない — ブラウザが消すかどうかだけ)。
+    LLENS のタブを全部閉じた(ブラウザは終了していない)ときのサインアウトは FE が持つ
+    (`src/lib/utils/tab-presence.ts`)。
+
+    属性(`httponly` / `samesite` / `secure`)は `GET /auths/signout` の `delete_cookie` と
+    同一でなければならない — ずれると 80/443 併用の配備で消えない。
+    """
+    response.set_cookie(
+        key="token",
+        value=token,
+        httponly=True,
+        samesite=WEBUI_AUTH_COOKIE_SAME_SITE,
+        secure=WEBUI_AUTH_COOKIE_SECURE,
+    )
+
+
 def mark_session_renewal(request: Request, user_id: str, token_data: dict) -> None:
     """人の操作を伴う cookie セッションのリクエストで、必要なら token を再発行する。
 
@@ -205,8 +228,7 @@ def mark_session_renewal(request: Request, user_id: str, token_data: dict) -> No
 def apply_session_renewal(request: Request, response: Response) -> None:
     """`mark_session_renewal()` が積んだ token を cookie に、期限を応答ヘッダに書く。
 
-    cookie 属性は `routers/auths.py` の発行箇所と同一でなければならない
-    (80/443 併用の配備で `samesite` / `secure` がずれると壊れる)。
+    cookie は `set_session_cookie()` で書く(signin と同じ属性・同じ寿命)。
     期限ヘッダ(`SESSION_EXPIRES_HEADER`)は操作ヘッダ付きのリクエストにだけ、
     再発行したかどうかに関わらず付く(再発行したなら新しい token の exp)。
     """
@@ -218,16 +240,7 @@ def apply_session_renewal(request: Request, response: Response) -> None:
     if not token:
         return
 
-    response.set_cookie(
-        key="token",
-        value=token,
-        expires=datetime.fromtimestamp(
-            request.state.renewed_session_expires_at, timezone.utc
-        ),
-        httponly=True,
-        samesite=WEBUI_AUTH_COOKIE_SAME_SITE,
-        secure=WEBUI_AUTH_COOKIE_SECURE,
-    )
+    set_session_cookie(response, token)
 
 
 def get_session_expires_at(request: Request) -> Optional[int]:

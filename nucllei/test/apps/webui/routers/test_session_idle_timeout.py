@@ -325,8 +325,6 @@ class TestSessionIdleTimeout(AbstractPostgresTest):
 
     def test_expires_header_on_renewal_matches_the_new_cookie(self):
         """再発行した応答の期限ヘッダは、新しい cookie(token)の exp と一致する。"""
-        from email.utils import parsedate_to_datetime
-
         from nucllei.main import app
         from nucllei.utils.auth import decode_token
 
@@ -339,13 +337,8 @@ class TestSessionIdleTimeout(AbstractPostgresTest):
         new_exp = decode_token(_issued_token(response))["exp"]
         assert response.headers[EXPIRES_HEADER] == str(new_exp)
 
-        # cookie の Expires も同じ時刻(秒の境目でずれない)
-        expires = next(
-            part.split("=", 1)[1]
-            for part in _set_cookie_header(response).split(";")
-            if part.strip().lower().startswith("expires=")
-        )
-        assert int(parsedate_to_datetime(expires).timestamp()) == new_exp
+        # cookie はセッション cookie(期限は token の exp だけが持つ — test_session_cookie.py)
+        assert "expires=" not in _set_cookie_header(response).lower()
 
     def test_expires_header_without_renewal_is_the_current_exp(self):
         """延命しなかった応答でも、今の token の exp を返す(Set-Cookie は無し)。

@@ -43,6 +43,7 @@ from nucllei.utils.auth import (
     get_verified_user,
     get_current_user,
     get_password_hash,
+    set_session_cookie,
 )
 from nucllei.utils.webhook import post_webhook
 from nucllei.utils.access_control import get_permissions
@@ -286,12 +287,7 @@ async def ldap_auth(request: Request, response: Response, form_data: LdapForm):
                     ),
                 )
 
-                # Set the cookie token
-                response.set_cookie(
-                    key="token",
-                    value=token,
-                    httponly=True,  # Ensures the cookie is not accessible via JavaScript
-                )
+                set_session_cookie(response, token)
 
                 user_permissions = get_permissions(
                     user.id, request.app.state.config.USER_PERMISSIONS
@@ -406,21 +402,7 @@ async def signin(request: Request, response: Response, form_data: SigninForm):
             expires_delta=expires_delta,
         )
 
-        datetime_expires_at = (
-            datetime.datetime.fromtimestamp(expires_at, datetime.timezone.utc)
-            if expires_at
-            else None
-        )
-
-        # Set the cookie token
-        response.set_cookie(
-            key="token",
-            value=token,
-            expires=datetime_expires_at,
-            httponly=True,  # Ensures the cookie is not accessible via JavaScript
-            samesite=WEBUI_AUTH_COOKIE_SAME_SITE,
-            secure=WEBUI_AUTH_COOKIE_SECURE,
-        )
+        set_session_cookie(response, token)
 
         user_permissions = get_permissions(
             user.id, request.app.state.config.USER_PERMISSIONS
@@ -508,21 +490,7 @@ async def signup(request: Request, response: Response, form_data: SignupForm):
                 expires_delta=expires_delta,
             )
 
-            datetime_expires_at = (
-                datetime.datetime.fromtimestamp(expires_at, datetime.timezone.utc)
-                if expires_at
-                else None
-            )
-
-            # Set the cookie token
-            response.set_cookie(
-                key="token",
-                value=token,
-                expires=datetime_expires_at,
-                httponly=True,  # Ensures the cookie is not accessible via JavaScript
-                samesite=WEBUI_AUTH_COOKIE_SAME_SITE,
-                secure=WEBUI_AUTH_COOKIE_SECURE,
-            )
+            set_session_cookie(response, token)
 
             if request.app.state.config.WEBHOOK_URL:
                 await post_webhook(
@@ -562,8 +530,9 @@ async def signup(request: Request, response: Response, form_data: SignupForm):
 async def signout(request: Request, response: Response):
     # llens(#137): 認証依存を持たない — FE のアイドルタイマが切ったとき(token が期限切れでも
     # まだ生きていても)必ず cookie を落とせること。JWT は stateless なので「サーバ側の
-    # セッションを落とす」= ブラウザから httpOnly cookie を消すこと。属性は発行箇所
-    # (signin / 延命 middleware)と同一でなければ、secure/samesite の違いで消えない配備がある。
+    # セッションを落とす」= ブラウザから httpOnly cookie を消すこと。属性は発行側
+    # (utils/auth.py の set_session_cookie)と同一でなければ、secure/samesite の違いで消えない配備がある。
+    # FE はこれを、LLENS のタブが 0 枚になった後に開いたタブからも叩く(tab-presence.ts)。
     response.delete_cookie(
         "token",
         httponly=True,

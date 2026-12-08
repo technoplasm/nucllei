@@ -1109,7 +1109,7 @@ Every authenticated request accepts, in priority order:
 
 1. `Authorization: Bearer <JWT>` — the session token returned by signin;
 2. `Authorization: Bearer sk-...` — a user API key;
-3. the `token` cookie (httpOnly; set by signin — what the browser UI uses).
+3. the `token` cookie (httpOnly session cookie; set by signin — what the browser UI uses).
 
 All three are interchangeable on all endpoints (API keys can additionally be
 restricted to a path allowlist — §3.3). The `token` cookie carries JWT sessions
@@ -1170,7 +1170,36 @@ or missing token still gets `200`) and clears the `token` cookie with the same
 stateless JWTs: "invalidating" one means removing the httpOnly cookie from the
 browser; a copy of the token taken out of the browser stays valid until its `exp`
 (= the idle deadline, re-stamped on activity). Default `-1` keeps sessions
-unlimited, unchanged from before.
+unlimited.
+
+**Closing the browser or every tab signs out.** The `token` cookie is a _session
+cookie_ on every path that writes it (signin, signup, trusted header, LDAP, OAuth callback,
+idle renewal): it has no `Expires` / `Max-Age`, so the browser drops it when it exits.
+The token's own `exp` (and so `SESSION_IDLE_TIMEOUT`) still applies on the server;
+only the cookie's lifetime changed. Because a browser with other sites' tabs open does
+not exit, the web UI also signs out once **no tab of this UI is left**: each tab keeps a
+"signed in" mark in `sessionStorage` (kept across reloads, not inherited by new tabs).
+A tab that loads without the mark asks over a `BroadcastChannel` whether another tab
+of this UI is alive — only tabs that have confirmed the session during their current
+page load answer. If one answers within 500 ms the tab joins the shared cookie (no
+re-login for extra tabs); if none does, it calls `GET /api/v1/auths/signout` (waiting
+up to 5 s, then aborting so a late response cannot delete a cookie issued after it) and
+shows `/auth` without using the old cookie. A tab reloaded through back/forward, or
+restored from the back-forward cache, asks again even with the mark (another site may
+have been in that tab meanwhile). A tab coming back from an OAuth provider skips the
+question once, since the server has just issued its cookie. Signing out, or a session
+expiring, clears the mark. Known limits:
+
+- **Browser session restore** ("continue where you left off", crash restore) brings
+  back `sessionStorage` together with the tab, so a restored tab keeps the mark and the
+  previous user's session if its token has not expired. Shared terminals should turn
+  restore off by policy (Chrome / Edge: `RestoreOnStartup`) together with background
+  mode (`BackgroundModeEnabled`), which keeps the browser — and its session cookies —
+  alive after the last window closes.
+- A tab that the browser has **discarded or frozen** (memory / energy saving) cannot
+  answer. A tab opened meanwhile signs out, which also signs out the frozen tab on its
+  next request — the safe direction.
+- A copy of the token taken out of the browser stays valid until its `exp`, as above.
 
 ### 4.2 Models
 

@@ -10,6 +10,7 @@
 
 	import { WEBUI_BASE_URL } from '$lib/constants';
 	import { WEBUI_NAME, config, user } from '$lib/stores';
+	import { tabPresence } from '$lib/utils/tab-presence';
 
 	import { generateInitialsImage } from '$lib/utils';
 
@@ -44,6 +45,9 @@
 	const setSessionUser = async (sessionUser) => {
 		if (sessionUser) {
 			toast.success($i18n.t(`You're now logged in.`));
+			// このタブはログイン済み — 以後のリロードは問い合わせずに続け、新しく開いたタブの
+			// 問い合わせにも答える(src/lib/utils/tab-presence.ts)
+			tabPresence.markSignedIn();
 			// llens(#70 B1): セッションは httpOnly cookie(signin レスポンスで設定済み)に一本化。
 			// localStorage への永続化は廃止。
 			await user.set(sessionUser);
@@ -315,6 +319,7 @@
 									<button
 										class="flex justify-center items-center bg-gray-700/5 hover:bg-gray-700/10 dark:bg-gray-100/5 dark:hover:bg-gray-100/10 text-content dark:hover:text-white transition w-full rounded-full font-medium text-sm py-2.5"
 										onclick={() => {
+											tabPresence.markSignInPending();
 											window.location.href = `${WEBUI_BASE_URL}/oauth/google/login`;
 										}}
 									>
@@ -326,6 +331,7 @@
 									<button
 										class="flex justify-center items-center bg-gray-700/5 hover:bg-gray-700/10 dark:bg-gray-100/5 dark:hover:bg-gray-100/10 text-content dark:hover:text-white transition w-full rounded-full font-medium text-sm py-2.5"
 										onclick={() => {
+											tabPresence.markSignInPending();
 											window.location.href = `${WEBUI_BASE_URL}/oauth/microsoft/login`;
 										}}
 									>
@@ -337,6 +343,7 @@
 									<button
 										class="flex justify-center items-center bg-gray-700/5 hover:bg-gray-700/10 dark:bg-gray-100/5 dark:hover:bg-gray-100/10 text-content dark:hover:text-white transition w-full rounded-full font-medium text-sm py-2.5"
 										onclick={() => {
+											tabPresence.markSignInPending();
 											window.location.href = `${WEBUI_BASE_URL}/oauth/github/login`;
 										}}
 									>
@@ -348,6 +355,7 @@
 									<button
 										class="flex justify-center items-center bg-gray-700/5 hover:bg-gray-700/10 dark:bg-gray-100/5 dark:hover:bg-gray-100/10 text-content dark:hover:text-white transition w-full rounded-full font-medium text-sm py-2.5"
 										onclick={() => {
+											tabPresence.markSignInPending();
 											window.location.href = `${WEBUI_BASE_URL}/oauth/oidc/login`;
 										}}
 									>

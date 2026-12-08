@@ -86,7 +86,9 @@ Firefox / Safari も程度の差はあれ同様に、保存の可否は最終的
   抑止対象そのものが無い。
 - **トークンは httpOnly cookie に一本化済み**(#70 B1、`auth/+page.svelte` のコメント)。
   `localStorage` に JWT を残さないので、共有 PC で「ブラウザに残る」のは cookie のみ。
-  `SESSION_IDLE_TIMEOUT` を有限にすれば端末に残り続けない。
+  その cookie はセッション cookie で、LLENS のタブが 0 枚になればサインアウト扱い(下の
+  「ブラウザ・タブを閉じたらサインアウト」)。`SESSION_IDLE_TIMEOUT` を有限にすれば、
+  開いたままの端末にも残り続けない。
 
 ### アイドルタイムアウト(`SESSION_IDLE_TIMEOUT` の意味)
 
@@ -207,7 +209,7 @@ Firefox / Safari も程度の差はあれ同様に、保存の可否は最終的
   **上限 2 秒**(`IDLE_SIGNOUT_WAIT_MS`)・失敗時も必ず遷移する(ネットワーク断で画面が残る方が悪い)。
   401/403 起因の失効(`'unauthorized'`、既定)ではサーバ側は既に死んでいるので叩かない。
 - **BE**(`routers/auths.py` `signout`): 認証依存を持たない(期限切れでも token 無しでも 200)。
-  `delete_cookie` の属性を発行箇所(signin / 延命 middleware)と同じ `httponly` / `samesite` /
+  `delete_cookie` の属性を発行側(`utils/auth.py` の `set_session_cookie`)と同じ `httponly` / `samesite` /
   `secure` にした — ずれていると secure/samesite の違いで消えない配備がある。
 - **設計の前提**: セッションは stateless JWT で、`exp` がそのままアイドル期限(操作で再発行)。
   `exp` を過ぎた token はサーバが元々拒否する(`test_expired_token_is_rejected_not_renewed`)。
@@ -216,6 +218,39 @@ Firefox / Safari も程度の差はあれ同様に、保存の可否は最終的
   これは #137 の対象外(共有 PC の離席 = ブラウザに残る cookie が問題)。
 - 回帰: BE `test_signout_needs_no_valid_session` / `test_signout_clears_the_cookie_with_matching_attributes`、
   FE `fetch.test.ts` の「アイドル失効では /auth へ行く前に signout …」以下 4 件。
+
+### ブラウザ・タブを閉じたらサインアウト(2026-12-08)
+
+北大病院 薬剤部の報告(2026-12-07): 共用端末でサインアウトせずにブラウザを閉じると、次の人が
+前の人のアカウントで入れる(cookie に `Expires` が付いていて、閉じてから `SESSION_IDLE_TIMEOUT`
+以内に開き直すと生きている)。sessionStorage に token を持たせる案は、タブを開くたびに再ログインに
+なるので退けた。2 段で塞ぐ:
+
+1. **`token` はセッション cookie**(`Expires` / `Max-Age` 無し)。書くのは `utils/auth.py` の
+   `set_session_cookie()` だけ(signin / signup / 信頼ヘッダ / LDAP / OAuth / 延命)。JWT の `exp` と
+   アイドルタイムアウトはそのまま — 変えたのは cookie の寿命だけ。ブラウザが終了すれば消える。
+2. **LLENS のタブが 0 枚になった後に開いたタブはサインアウト**(`src/lib/utils/tab-presence.ts`)。
+   他のサイトのタブが残るとブラウザは終了しない(院内端末は他の Web システムを開きっぱなし)ので 1 だけでは漏れる。
+   - 印 `nucllei:tab:signed-in` を sessionStorage に持つ(リロードで残る・新しいタブに引き継がれない)。
+     サインイン成功・root layout でセッションを確かめたときに立て、サインアウト・失効で消す。
+   - 印の無いタブは BroadcastChannel `nucllei:tab-presence` で問い合わせ、500 ms 待つ。
+     **答えるのは、このページの読み込みでセッションを確かめ終えたタブだけ**(印だけでは答えない —
+     読み込み途中のタブ同士や、印ごと戻ったタブ同士で保証し合わない)。自分の問い合わせには答えない。
+   - 返事が無ければ `GET /auths/signout` を応答まで待ち(上限 5 秒で abort — 遅れた応答が、直後の
+     信頼ヘッダ自動サインインで発行された cookie を消さないように)、`/auths/` を叩かずに `/auth` へ。
+   - 戻る/進むで読み込み直したタブ(`navigation.type === 'back_forward'`)と bfcache 復帰
+     (`pageshow.persisted`)は印があっても問い合わせ直す(同じタブで別のサイトへ移っていた間は
+     0 枚だったかもしれない)。
+   - OAuth: IdP へ出る直前に `nucllei:tab:sign-in-pending` を立て、戻った `/auth` で 1 回だけ問い合わせを
+     飛ばす(サーバが今 cookie を発行したところ)。`/auth#token=` だけで飛ばすと、履歴からその URL を
+     開いた次の人に古い cookie を使わせてしまう。
+   - `target=_blank` / `noopener` で開いたタブは印を引き継がない = 問い合わせて元のタブが答える。
+     opener 付きの `window.open` やタブの複製は印を引き継ぐが、元のタブが生きているので問題ない。
+- **限界**(README_API §4.1): ブラウザのセッション復元は sessionStorage ごと戻すので印も戻る —
+  llens 側で情報部にグループポリシー(`RestoreOnStartup` で復元を切る・`BackgroundModeEnabled` を切る)を
+  依頼する。破棄・凍結されたタブは答えないので、その間に開いたタブはサインアウトする(安全側)。
+- 回帰: BE `test_session_cookie.py`(経路ごとに `Expires` / `Max-Age` 無し・属性が signout と同じ・
+  `token` cookie を書くのは `set_session_cookie` だけ)、FE `tab-presence.test.ts`。
 
 ### 残り時間のリング(右上、2026-10-20)
 

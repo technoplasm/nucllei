@@ -40,6 +40,7 @@ import { get } from 'svelte/store';
 
 import { WEBUI_API_BASE_URL, WEBUI_BASE_URL } from '$lib/constants';
 import { user, backendUnreachable } from '$lib/stores';
+import { tabPresence } from '$lib/utils/tab-presence';
 
 export const SESSION_EXPIRED_FLAG = 'llens:session-expired';
 
@@ -291,6 +292,8 @@ const handleSessionExpired = (reason: 'unauthorized' | 'idle' = 'unauthorized') 
 		return;
 	}
 	sessionExpired = true;
+	// このタブはもうログインしていない — 他のタブの問い合わせに答えない(tab-presence.ts)
+	tabPresence.clearMark();
 
 	try {
 		sessionStorage.setItem(SESSION_EXPIRED_FLAG, '1');
