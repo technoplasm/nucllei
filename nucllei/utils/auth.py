@@ -4,7 +4,7 @@ import uuid
 import jwt
 
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pytz import UTC
 from typing import Optional, Union
 
@@ -167,23 +167,32 @@ def session_renew_step_seconds(lifetime: float) -> float:
     return min(SESSION_RENEW_STEP_MAX_SECONDS, lifetime / 10)
 
 
-def set_session_cookie(response: Response, token: str) -> None:
+def set_session_cookie(request: Request, response: Response, token: str) -> None:
     """ログインの `token` cookie を書く。発行箇所(signin / signup / 信頼ヘッダ / LDAP /
     OAuth / 延命)はすべてこれを通す。
 
-    **セッション cookie**(`Expires` / `Max-Age` を付けない)— ブラウザが終了したら消える。
-    共用端末でサインアウトせずにブラウザを閉じても、次の人が前の人のまま入れないように。
-    token(JWT)の `exp` と `SESSION_IDLE_TIMEOUT` による無操作での失効はサーバ側で別に効く
-    (cookie の寿命はそれより長くも短くもしない — ブラウザが消すかどうかだけ)。
-    LLENS のタブを全部閉じた(ブラウザは終了していない)ときのサインアウトは FE が持つ
-    (`src/lib/utils/tab-presence.ts`)。
+    `ENABLE_SIGNOUT_ON_CLOSE`(既定 True)で寿命が変わる:
+
+    - True: **セッション cookie**(`Expires` / `Max-Age` を付けない)— ブラウザが終了したら
+      消える。LLENS のタブを全部閉じた(ブラウザは終了していない)ときのサインアウトは FE が
+      持つ(`src/lib/utils/tab-presence.ts`)。
+    - False: token の `exp` を `Expires` にする(`exp` の無い token なら付けない)。
+
+    どちらでも token(JWT)の `exp` と `SESSION_IDLE_TIMEOUT` による無操作での失効は
+    サーバ側で別に効く。
 
     属性(`httponly` / `samesite` / `secure`)は `GET /auths/signout` の `delete_cookie` と
     同一でなければならない — ずれると 80/443 併用の配備で消えない。
     """
+    expires = None
+    if not request.app.state.config.ENABLE_SIGNOUT_ON_CLOSE:
+        exp = (decode_token(token) or {}).get("exp")
+        if exp is not None:
+            expires = datetime.fromtimestamp(int(exp), timezone.utc)
     response.set_cookie(
         key="token",
         value=token,
+        expires=expires,
         httponly=True,
         samesite=WEBUI_AUTH_COOKIE_SAME_SITE,
         secure=WEBUI_AUTH_COOKIE_SECURE,
@@ -240,7 +249,7 @@ def apply_session_renewal(request: Request, response: Response) -> None:
     if not token:
         return
 
-    set_session_cookie(response, token)
+    set_session_cookie(request, response, token)
 
 
 def get_session_expires_at(request: Request) -> Optional[int]:

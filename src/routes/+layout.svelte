@@ -29,7 +29,7 @@
 	import { getBackendConfig } from '$lib/apis';
 	import { SESSION_EXPIRED_FLAG, startIdleWatch } from '$lib/apis/fetch';
 	import { getSessionUser } from '$lib/apis/auths';
-	import { tabPresence, revokeStaleSession } from '$lib/utils/tab-presence';
+	import { tabPresence, revokeStaleSession, signoutOnCloseEnabled } from '$lib/utils/tab-presence';
 	import { setFallbackHandler } from '$lib/utils/completion-streams';
 	import { clearMessageProgress, setToolProgress } from '$lib/stores/tool-progress.svelte';
 	import { clearLiveUsage } from '$lib/stores/live-usage.svelte';
@@ -184,7 +184,8 @@
 			if (!event.persisted || !tabPresence.isConfirmed()) {
 				return;
 			}
-			if ((await tabPresence.check({ ignoreMark: true })) === 'alone') {
+			const enabled = signoutOnCloseEnabled($config);
+			if ((await tabPresence.check({ ignoreMark: true, enabled })) === 'alone') {
 				tabPresence.clearMark();
 				await revokeStaleSession();
 				location.href = '/auth';
@@ -237,9 +238,11 @@
 				const encodedUrl = encodeURIComponent(currentUrl);
 
 				// LLENS のタブがほかに 1 枚も無ければ(このタブに印が無く、問い合わせに誰も
-				// 答えない)、cookie が残っていても使わずにサインアウトする(tab-presence.ts)
+				// 答えない)、cookie が残っていても使わずにサインアウトする(tab-presence.ts)。
+				// 管理者が ENABLE_SIGNOUT_ON_CLOSE を切っていれば問い合わせない
 				const presence = await tabPresence.check({
-					onAuthPage: $page.url.pathname === '/auth'
+					onAuthPage: $page.url.pathname === '/auth',
+					enabled: signoutOnCloseEnabled($config)
 				});
 
 				// llens(#70 B1): セッションは httpOnly cookie に一本化 — token の有無を JS から

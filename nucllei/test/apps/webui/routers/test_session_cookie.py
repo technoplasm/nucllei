@@ -1,13 +1,17 @@
-"""ログインの `token` cookie はセッション cookie(ブラウザの終了で消える)。
+"""ログインの `token` cookie の寿命(`ENABLE_SIGNOUT_ON_CLOSE`)。
 
 共用端末でサインアウトせずにブラウザを閉じると、次の人が前の人のまま入れてしまう
-(北大病院 薬剤部の報告、2026-12-07)。`token` cookie には `Expires` / `Max-Age` を
-付けない。token(JWT)自体の `exp` と `SESSION_IDLE_TIMEOUT` による無操作の失効は
-サーバ側でそのまま効く(cookie の寿命だけの話)。
+(北大病院 薬剤部の報告、2026-12-07)。`ENABLE_SIGNOUT_ON_CLOSE`(既定 True)なら
+`token` cookie はセッション cookie(`Expires` / `Max-Age` 無し)、False なら token の
+`exp` を `Expires` にする。token(JWT)自体の `exp` と `SESSION_IDLE_TIMEOUT` による
+無操作の失効は、どちらでもサーバ側でそのまま効く(cookie の寿命だけの話)。
 
 CORE 領域(認証)なので、発行経路ごとに固定する:
 
-- signin / signup / 信頼ヘッダの signin / 延命の再発行: `Expires` / `Max-Age` が無い
+- 既定(True)の signin / signup / 信頼ヘッダの signin / 延命の再発行: `Expires` / `Max-Age` が無い
+- False の signin / 延命の再発行: `Expires` = token の `exp`
+- `/api/config` の `features.enable_signout_on_close` は未認証でも読める。admin の設定 API で
+  切り替えられ、項目を省いた保存では変わらない
 - 属性(httponly / samesite / secure)はどの経路でも signout の delete_cookie と同じ
 - `token` cookie を書くのは `utils/auth.py` の `set_session_cookie()` だけ
   (LDAP・OAuth の callback はテストから通せないので、書き場所の一元化で縛る)
@@ -41,6 +45,12 @@ def _attributes(set_cookie: str) -> dict:
     return attrs
 
 
+def _expires_epoch(set_cookie: str) -> int:
+    from email.utils import parsedate_to_datetime
+
+    return int(parsedate_to_datetime(_attributes(set_cookie)["expires"]).timestamp())
+
+
 def _assert_session_cookie(set_cookie: str):
     attrs = _attributes(set_cookie)
     assert "expires" not in attrs, set_cookie
@@ -59,7 +69,11 @@ class TestSessionCookie(AbstractPostgresTest):
         from nucllei.main import app
 
         config = app.state.config
-        self._saved = (config.SESSION_IDLE_TIMEOUT, config.ENABLE_SIGNUP)
+        self._saved = (
+            config.SESSION_IDLE_TIMEOUT,
+            config.ENABLE_SIGNUP,
+            config.ENABLE_SIGNOUT_ON_CLOSE,
+        )
         config.SESSION_IDLE_TIMEOUT = "20m"
         self.fast_api_client.cookies.clear()
 
@@ -67,7 +81,11 @@ class TestSessionCookie(AbstractPostgresTest):
         from nucllei.main import app
 
         config = app.state.config
-        config.SESSION_IDLE_TIMEOUT, config.ENABLE_SIGNUP = self._saved
+        (
+            config.SESSION_IDLE_TIMEOUT,
+            config.ENABLE_SIGNUP,
+            config.ENABLE_SIGNOUT_ON_CLOSE,
+        ) = self._saved
         self.fast_api_client.cookies.clear()
         super().teardown_method()
 
@@ -82,6 +100,92 @@ class TestSessionCookie(AbstractPostgresTest):
             profile_image_url="/user.png",
             role="user",
         )
+
+    def test_signout_on_close_defaults_on_and_is_public(self):
+        from nucllei.main import app
+
+        assert app.state.config.ENABLE_SIGNOUT_ON_CLOSE is True
+        response = self.fast_api_client.get("/api/config")  # 未認証
+        assert response.status_code == 200, response.text
+        assert response.json()["features"]["enable_signout_on_close"] is True
+
+        app.state.config.ENABLE_SIGNOUT_ON_CLOSE = False
+        response = self.fast_api_client.get("/api/config")
+        assert response.json()["features"]["enable_signout_on_close"] is False
+
+    def test_signin_with_flag_off_sets_expires_to_the_token_exp(self):
+        from nucllei.main import app
+        from nucllei.utils.auth import decode_token
+
+        app.state.config.ENABLE_SIGNOUT_ON_CLOSE = False
+        self._create_user()
+        response = self.fast_api_client.post(
+            self.create_url("/signin"),
+            json={"email": "nurse@hospital.example", "password": "password"},
+        )
+        assert response.status_code == 200, response.text
+        set_cookie = _token_set_cookie(response)
+        token = set_cookie.split(";")[0][len("token=") :]
+        assert _expires_epoch(set_cookie) == decode_token(token)["exp"]
+        # 属性は ON と同じ(signout で消える)
+        attrs = _attributes(set_cookie)
+        assert "httponly" in attrs and attrs.get("samesite") == "lax"
+
+    def test_renewal_with_flag_off_sets_expires_to_the_new_exp(self):
+        from nucllei.main import app
+        from nucllei.utils.auth import create_token, decode_token
+
+        app.state.config.ENABLE_SIGNOUT_ON_CLOSE = False
+        user = self._create_user()
+        token = create_token(data={"id": user.id}, expires_delta=timedelta(minutes=5))
+        self.fast_api_client.cookies.set("token", token)
+        response = self.fast_api_client.get(
+            self.create_url(""), headers={ACTIVITY_HEADER: "1"}
+        )
+        assert response.status_code == 200, response.text
+        set_cookie = _token_set_cookie(response)
+        new_token = set_cookie.split(";")[0][len("token=") :]
+        assert _expires_epoch(set_cookie) == decode_token(new_token)["exp"]
+
+    def test_flag_off_with_unlimited_sessions_has_no_expires(self):
+        """`SESSION_IDLE_TIMEOUT=-1` で exp の無い token なら、OFF でも Expires は付かない。"""
+        from nucllei.main import app
+
+        app.state.config.ENABLE_SIGNOUT_ON_CLOSE = False
+        app.state.config.SESSION_IDLE_TIMEOUT = "-1"
+        self._create_user()
+        response = self.fast_api_client.post(
+            self.create_url("/signin"),
+            json={"email": "nurse@hospital.example", "password": "password"},
+        )
+        assert response.status_code == 200, response.text
+        assert "expires" not in _attributes(_token_set_cookie(response))
+
+    def test_admin_config_toggles_the_flag(self):
+        from nucllei.main import app
+        from test.util.mock_user import mock_webui_user
+
+        with mock_webui_user(id="admin-1", role="admin"):
+            current = self.fast_api_client.get(self.create_url("/admin/config"))
+            assert current.status_code == 200, current.text
+            body = current.json()
+            assert body["ENABLE_SIGNOUT_ON_CLOSE"] is True
+
+            off = self.fast_api_client.post(
+                self.create_url("/admin/config"),
+                json={**body, "ENABLE_SIGNOUT_ON_CLOSE": False},
+            )
+            assert off.status_code == 200, off.text
+            assert off.json()["ENABLE_SIGNOUT_ON_CLOSE"] is False
+            assert app.state.config.ENABLE_SIGNOUT_ON_CLOSE is False
+
+            # 項目を知らないクライアントの保存では変わらない
+            legacy = {k: v for k, v in body.items() if k != "ENABLE_SIGNOUT_ON_CLOSE"}
+            kept = self.fast_api_client.post(
+                self.create_url("/admin/config"), json=legacy
+            )
+            assert kept.status_code == 200, kept.text
+            assert app.state.config.ENABLE_SIGNOUT_ON_CLOSE is False
 
     def test_signin_issues_a_session_cookie(self):
         from nucllei.utils.auth import decode_token

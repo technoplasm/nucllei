@@ -811,6 +811,17 @@ ENABLE_LOGIN_AUTOCOMPLETE = RuntimeConfig(
     os.environ.get("ENABLE_LOGIN_AUTOCOMPLETE", "True").lower() == "true",
 )
 
+# 共有 PC 配備向け: True(既定)なら「ブラウザを終了する・LLENS のタブを全部閉じる」で
+# サインアウトする — ログインの `token` cookie をセッション cookie(Expires 無し)にし、
+# FE はタブが 0 枚になった後に開いたタブをサインアウトさせる(`src/lib/utils/tab-presence.ts`)。
+# False なら cookie に token の exp を Expires として付け、タブを閉じても `SESSION_IDLE_TIMEOUT`
+# までログインが残る。設計と限界は `_memos/auth-profile.md`「ブラウザ・タブを閉じたらサインアウト」。
+ENABLE_SIGNOUT_ON_CLOSE = RuntimeConfig(
+    "ENABLE_SIGNOUT_ON_CLOSE",
+    "auth.enable_signout_on_close",
+    os.environ.get("ENABLE_SIGNOUT_ON_CLOSE", "True").lower() == "true",
+)
+
 
 DEFAULT_LOCALE = RuntimeConfig(
     "DEFAULT_LOCALE",

@@ -239,6 +239,7 @@ time connecting). SQLite ignores these settings.
 | `ENABLE_LOGIN_FORM`                                                                                                                                                                     | RC   | `true`                  | email/password form (off for SSO-only)                                                                                                                                                                                                                                                                           |
 | `DEFAULT_USER_ROLE`                                                                                                                                                                     | RC   | `pending`               | role given to new signups                                                                                                                                                                                                                                                                                        |
 | `ENABLE_LOGIN_AUTOCOMPLETE`                                                                                                                                                             | RC   | `true`                  | `false` = shared-PC posture for the login form (see `_memos/auth-profile.md`)                                                                                                                                                                                                                                    |
+| `ENABLE_SIGNOUT_ON_CLOSE`                                                                                                                                                               | RC   | `true`                  | sign out when the browser exits or every tab of the UI is closed: session `token` cookie + tab check (§4.1). `false` = the cookie carries the token `exp` as `Expires` and survives closing until the idle timeout                                                                                               |
 | `ENABLE_API_KEY`                                                                                                                                                                        | RC   | `true`                  | allow user API keys (`sk-...`, `Authorization` header only — never the `token` cookie; §4.1)                                                                                                                                                                                                                     |
 | `ENABLE_API_KEY_ENDPOINT_RESTRICTIONS`                                                                                                                                                  | RC   | `false`                 | restrict API keys to a path allowlist                                                                                                                                                                                                                                                                            |
 | `API_KEY_ALLOWED_ENDPOINTS`                                                                                                                                                             | RC   | `""`                    | comma-separated path prefixes; **empty list + restrictions on = deny all API-key requests**                                                                                                                                                                                                                      |
@@ -1172,11 +1173,15 @@ browser; a copy of the token taken out of the browser stays valid until its `exp
 (= the idle deadline, re-stamped on activity). Default `-1` keeps sessions
 unlimited.
 
-**Closing the browser or every tab signs out.** The `token` cookie is a _session
-cookie_ on every path that writes it (signin, signup, trusted header, LDAP, OAuth callback,
-idle renewal): it has no `Expires` / `Max-Age`, so the browser drops it when it exits.
-The token's own `exp` (and so `SESSION_IDLE_TIMEOUT`) still applies on the server;
-only the cookie's lifetime changed. Because a browser with other sites' tabs open does
+**Closing the browser or every tab signs out** (`ENABLE_SIGNOUT_ON_CLOSE`, default
+`true`; `/api/config` exposes it as `features.enable_signout_on_close`, readable before
+login). The `token` cookie is a _session cookie_ on every path that writes it (signin,
+signup, trusted header, LDAP, OAuth callback, idle renewal): it has no `Expires` /
+`Max-Age`, so the browser drops it when it exits. The token's own `exp` (and so
+`SESSION_IDLE_TIMEOUT`) still applies on the server either way. With the flag `false`
+the cookie's `Expires` is the token's `exp` (none when sessions are unlimited) and the
+web UI does none of the tab checks below — closing tabs or the browser keeps the user
+signed in until the idle timeout. Because a browser with other sites' tabs open does
 not exit, the web UI also signs out once **no tab of this UI is left**: each tab keeps a
 "signed in" mark in `sessionStorage` (kept across reloads, not inherited by new tabs).
 A tab that loads without the mark asks over a `BroadcastChannel` whether another tab

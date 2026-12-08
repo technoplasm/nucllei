@@ -188,6 +188,21 @@
 						{/if}
 					{/if}
 
+					<div class="mb-2.5 w-full pr-2">
+						<div class="flex w-full justify-between">
+							<div class=" self-center text-xs font-medium">
+								{$i18n.t('Sign out when the browser or all tabs are closed')}
+							</div>
+
+							<Switch bind:state={adminConfig.ENABLE_SIGNOUT_ON_CLOSE} />
+						</div>
+						<div class="mt-1 text-xs text-content-subtle">
+							{$i18n.t(
+								'The next person at a shared computer cannot continue as the previous user after the browser or every tab of this site is closed.'
+							)}
+						</div>
+					</div>
+
 					<div class=" mb-2.5 w-full justify-between">
 						<div class="flex w-full justify-between">
 							<div class=" self-center text-xs font-medium">{$i18n.t('Session idle timeout')}</div>

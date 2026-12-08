@@ -17,6 +17,9 @@
  *   問い合わせからやり直す — 同じタブで別のサイトへ移っていた間は LLENS のタブが 0 枚だった
  *   かもしれない。
  *
+ * 管理者が `ENABLE_SIGNOUT_ON_CLOSE`(`/api/config` の `features.enable_signout_on_close`)を
+ * 切っていたら問い合わせない(`check` が `disabled` を返す)。
+ *
  * 限界(README_API §4.1): ブラウザのセッション復元で戻ったタブには sessionStorage の印も戻る。
  * 破棄・凍結されたタブ(メモリ節約など)は返事をしないので、その間に開いたタブは
  * サインアウトする(安全側 — 残っていたタブも次の操作でサインイン画面へ戻る)。
@@ -43,8 +46,14 @@ type Storage = Pick<globalThis.Storage, 'getItem' | 'setItem' | 'removeItem'>;
  * - `joined`: ほかの LLENS のタブが答えた。共有の cookie をそのまま使う。
  * - `pending`: OAuth の IdP から戻ってきた。サーバが今 cookie を発行したところ。
  * - `alone`: ほかに LLENS のタブがいない。サインアウトしてから `/auth` へ。
+ * - `disabled`: `ENABLE_SIGNOUT_ON_CLOSE` が切られている。問い合わせず、cookie をそのまま使う。
  */
-export type TabPresenceResult = 'marked' | 'joined' | 'pending' | 'alone';
+export type TabPresenceResult = 'marked' | 'joined' | 'pending' | 'alone' | 'disabled';
+
+/** `/api/config` からフラグを読む(既定 ON — 古い BE が項目を返さなくても働かせる)。 */
+export const signoutOnCloseEnabled = (
+	config: { features?: { enable_signout_on_close?: boolean } } | null | undefined
+): boolean => config?.features?.enable_signout_on_close ?? true;
 
 const randomId = () =>
 	// crypto.randomUUID は secure context(HTTPS / localhost)でしか使えない — HTTP 配備がある
@@ -127,16 +136,26 @@ export const createTabPresence = ({
 	/**
 	 * このタブがログインを続けてよいかを決める(サーバへは問い合わせない)。
 	 * `onAuthPage`: `/auth` を開いている(OAuth の戻りを受けるのはここだけ)。
+	 * `enabled`: `ENABLE_SIGNOUT_ON_CLOSE`(signoutOnCloseEnabled)。false なら問い合わせない。
 	 */
 	const check = async ({
 		onAuthPage = false,
-		ignoreMark = false
-	}: { onAuthPage?: boolean; ignoreMark?: boolean } = {}): Promise<TabPresenceResult> => {
-		if (read(SIGN_IN_PENDING_KEY)) {
+		ignoreMark = false,
+		enabled = true
+	}: {
+		onAuthPage?: boolean;
+		ignoreMark?: boolean;
+		enabled?: boolean;
+	} = {}): Promise<TabPresenceResult> => {
+		const pending = read(SIGN_IN_PENDING_KEY);
+		if (pending) {
 			write(SIGN_IN_PENDING_KEY, null);
-			if (onAuthPage) {
-				return 'pending';
-			}
+		}
+		if (!enabled) {
+			return 'disabled';
+		}
+		if (pending && onAuthPage) {
+			return 'pending';
 		}
 		if (!ignoreMark && !isBackForward && read(TAB_MARK_KEY)) {
 			return 'marked';

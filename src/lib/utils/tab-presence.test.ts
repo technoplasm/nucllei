@@ -16,6 +16,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import {
 	createTabPresence,
 	revokeStaleSession,
+	signoutOnCloseEnabled,
 	SIGN_IN_PENDING_KEY,
 	TAB_MARK_KEY
 } from './tab-presence';
@@ -227,5 +228,39 @@ describe('revokeStaleSession', () => {
 			})
 		);
 		await expect(revokeStaleSession()).resolves.toBeUndefined();
+	});
+});
+
+describe('ENABLE_SIGNOUT_ON_CLOSE が切られているとき', () => {
+	it('問い合わせずに disabled(ほかのタブが無くてもサインアウトさせない)', async () => {
+		newChannel();
+		// 問い合わせが飛んだら拾えるよう、聞き耳のチャネルを張っておく
+		const heard: unknown[] = [];
+		const ear = new BroadcastChannel(channelName);
+		ear.onmessage = (event) => heard.push(event.data);
+		try {
+			const { tab } = openTab();
+			expect(await tab.check({ enabled: false })).toBe('disabled');
+			await new Promise((resolve) => setTimeout(resolve, WAIT_MS));
+			expect(heard).toEqual([]);
+		} finally {
+			ear.close();
+		}
+	});
+
+	it('OAuth の印は消すが pending にはしない', async () => {
+		newChannel();
+		const storage = memoryStorage();
+		const { tab } = openTab({ storage });
+		tab.markSignInPending();
+		expect(await tab.check({ onAuthPage: true, enabled: false })).toBe('disabled');
+		expect(storage.map.has(SIGN_IN_PENDING_KEY)).toBe(false);
+	});
+
+	it('フラグは /api/config の features から読み、無ければ ON', () => {
+		expect(signoutOnCloseEnabled({ features: { enable_signout_on_close: false } })).toBe(false);
+		expect(signoutOnCloseEnabled({ features: { enable_signout_on_close: true } })).toBe(true);
+		expect(signoutOnCloseEnabled({ features: {} })).toBe(true);
+		expect(signoutOnCloseEnabled(null)).toBe(true);
 	});
 });

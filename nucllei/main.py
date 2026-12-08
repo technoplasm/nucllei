@@ -129,6 +129,7 @@ from nucllei.config import (
     ENABLE_SIGNUP,
     ENABLE_LOGIN_FORM,
     ENABLE_LOGIN_AUTOCOMPLETE,
+    ENABLE_SIGNOUT_ON_CLOSE,
     ENABLE_API_KEY,
     ENABLE_API_KEY_ENDPOINT_RESTRICTIONS,
     API_KEY_ALLOWED_ENDPOINTS,
@@ -398,6 +399,7 @@ app.state.config.WEBUI_URL = WEBUI_URL
 app.state.config.ENABLE_SIGNUP = ENABLE_SIGNUP
 app.state.config.ENABLE_LOGIN_FORM = ENABLE_LOGIN_FORM
 app.state.config.ENABLE_LOGIN_AUTOCOMPLETE = ENABLE_LOGIN_AUTOCOMPLETE
+app.state.config.ENABLE_SIGNOUT_ON_CLOSE = ENABLE_SIGNOUT_ON_CLOSE
 
 app.state.config.ENABLE_API_KEY = ENABLE_API_KEY
 app.state.config.ENABLE_API_KEY_ENDPOINT_RESTRICTIONS = (
@@ -1089,6 +1091,9 @@ async def get_app_config(request: Request):
             # 共有 PC 配備でログインフォームの autocomplete を抑止する(未認証で読める必要が
             # ある — ログイン画面が使う)。効果の範囲は config.py の定義コメント参照。
             "enable_login_autocomplete": app.state.config.ENABLE_LOGIN_AUTOCOMPLETE,
+            # タブを全部閉じたらサインアウト(FE の tab-presence を動かすか)。ログイン画面でも
+            # 読む(OFF ならタブの問い合わせをしない)ので未認証で返す。
+            "enable_signout_on_close": app.state.config.ENABLE_SIGNOUT_ON_CLOSE,
             **(
                 {
                     # llens(#52/#67/#51): built-in web 検索・retrieval router・WEB_SEARCH_*

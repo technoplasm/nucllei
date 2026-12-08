@@ -16,6 +16,7 @@ v0.6.5 の素の既定値がほぼそのまま院内完結プロファイルに�
 | `ENABLE_LDAP` | `False` | 外部 IdP に依存しない(コードは温存) |
 | `ENABLE_OAUTH_SIGNUP` | `False` | 同上 |
 | `ENABLE_LOGIN_AUTOCOMPLETE` | `True` | ログインフォームの autocomplete。共有 PC 配備で `False`(下記) |
+| `ENABLE_SIGNOUT_ON_CLOSE` | `True` | ブラウザ終了・タブを全部閉じたらサインアウト(下記「ブラウザ・タブを閉じたらサインアウト」) |
 
 ## ブートストラップと運用
 
@@ -86,7 +87,7 @@ Firefox / Safari も程度の差はあれ同様に、保存の可否は最終的
   抑止対象そのものが無い。
 - **トークンは httpOnly cookie に一本化済み**(#70 B1、`auth/+page.svelte` のコメント)。
   `localStorage` に JWT を残さないので、共有 PC で「ブラウザに残る」のは cookie のみ。
-  その cookie はセッション cookie で、LLENS のタブが 0 枚になればサインアウト扱い(下の
+  その cookie は既定(`ENABLE_SIGNOUT_ON_CLOSE=True`)ではセッション cookie で、LLENS のタブが 0 枚になればサインアウト扱い(下の
   「ブラウザ・タブを閉じたらサインアウト」)。`SESSION_IDLE_TIMEOUT` を有限にすれば、
   開いたままの端末にも残り続けない。
 
@@ -246,11 +247,17 @@ Firefox / Safari も程度の差はあれ同様に、保存の可否は最終的
      開いた次の人に古い cookie を使わせてしまう。
    - `target=_blank` / `noopener` で開いたタブは印を引き継がない = 問い合わせて元のタブが答える。
      opener 付きの `window.open` やタブの複製は印を引き継ぐが、元のタブが生きているので問題ない。
+- **フラグ `ENABLE_SIGNOUT_ON_CLOSE`**(RuntimeConfig `auth.enable_signout_on_close`、既定 `True`、
+  管理画面 > 設定 > 全般 のスイッチ、`/api/config` の `features.enable_signout_on_close` は未認証で返す)。
+  1 つで 2 段まとめて切り替える。`False` なら `set_session_cookie()` は token の `exp` を `Expires` に
+  付け(`exp` の無い token なら付けない)、FE の `tabPresence.check({ enabled: false })` は問い合わせずに
+  `disabled` を返して cookie のセッションをそのまま使う。admin 設定 API は項目を省いた保存では変えない。
 - **限界**(README_API §4.1): ブラウザのセッション復元は sessionStorage ごと戻すので印も戻る —
   llens 側で情報部にグループポリシー(`RestoreOnStartup` で復元を切る・`BackgroundModeEnabled` を切る)を
   依頼する。破棄・凍結されたタブは答えないので、その間に開いたタブはサインアウトする(安全側)。
-- 回帰: BE `test_session_cookie.py`(経路ごとに `Expires` / `Max-Age` 無し・属性が signout と同じ・
-  `token` cookie を書くのは `set_session_cookie` だけ)、FE `tab-presence.test.ts`。
+- 回帰: BE `test_session_cookie.py`(経路ごとに `Expires` / `Max-Age` 無し・`False` では `Expires` = exp・
+  属性が signout と同じ・`token` cookie を書くのは `set_session_cookie` だけ・フラグの露出と admin 設定)、
+  FE `tab-presence.test.ts`(`disabled` では問い合わせない)。
 
 ### 残り時間のリング(右上、2026-10-20)
 

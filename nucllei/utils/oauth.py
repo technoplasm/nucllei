@@ -418,7 +418,7 @@ class OAuthManager:
                 default_permissions=request.app.state.config.USER_PERMISSIONS,
             )
 
-        set_session_cookie(response, jwt_token)
+        set_session_cookie(request, response, jwt_token)
 
         if ENABLE_OAUTH_SIGNUP.value:
             oauth_id_token = token.get("id_token")

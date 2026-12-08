@@ -287,7 +287,7 @@ async def ldap_auth(request: Request, response: Response, form_data: LdapForm):
                     ),
                 )
 
-                set_session_cookie(response, token)
+                set_session_cookie(request, response, token)
 
                 user_permissions = get_permissions(
                     user.id, request.app.state.config.USER_PERMISSIONS
@@ -402,7 +402,7 @@ async def signin(request: Request, response: Response, form_data: SigninForm):
             expires_delta=expires_delta,
         )
 
-        set_session_cookie(response, token)
+        set_session_cookie(request, response, token)
 
         user_permissions = get_permissions(
             user.id, request.app.state.config.USER_PERMISSIONS
@@ -490,7 +490,7 @@ async def signup(request: Request, response: Response, form_data: SignupForm):
                 expires_delta=expires_delta,
             )
 
-            set_session_cookie(response, token)
+            set_session_cookie(request, response, token)
 
             if request.app.state.config.WEBHOOK_URL:
                 await post_webhook(
@@ -685,6 +685,7 @@ async def get_admin_config(request: Request, user=Depends(get_admin_user)):
         "API_KEY_ALLOWED_ENDPOINTS": request.app.state.config.API_KEY_ALLOWED_ENDPOINTS,
         "DEFAULT_USER_ROLE": request.app.state.config.DEFAULT_USER_ROLE,
         "SESSION_IDLE_TIMEOUT": request.app.state.config.SESSION_IDLE_TIMEOUT,
+        "ENABLE_SIGNOUT_ON_CLOSE": request.app.state.config.ENABLE_SIGNOUT_ON_CLOSE,
         "ENABLE_USER_WEBHOOKS": request.app.state.config.ENABLE_USER_WEBHOOKS,
     }
 
@@ -697,6 +698,8 @@ class AdminConfig(BaseModel):
     API_KEY_ALLOWED_ENDPOINTS: str
     DEFAULT_USER_ROLE: str
     SESSION_IDLE_TIMEOUT: str
+    # 省略(この項目を知らないクライアント)なら変えない
+    ENABLE_SIGNOUT_ON_CLOSE: Optional[bool] = None
     ENABLE_USER_WEBHOOKS: bool
 
 
@@ -724,6 +727,11 @@ async def update_admin_config(
     if re.match(pattern, form_data.SESSION_IDLE_TIMEOUT):
         request.app.state.config.SESSION_IDLE_TIMEOUT = form_data.SESSION_IDLE_TIMEOUT
 
+    if form_data.ENABLE_SIGNOUT_ON_CLOSE is not None:
+        request.app.state.config.ENABLE_SIGNOUT_ON_CLOSE = (
+            form_data.ENABLE_SIGNOUT_ON_CLOSE
+        )
+
     request.app.state.config.ENABLE_USER_WEBHOOKS = form_data.ENABLE_USER_WEBHOOKS
 
     return {
@@ -734,6 +742,7 @@ async def update_admin_config(
         "API_KEY_ALLOWED_ENDPOINTS": request.app.state.config.API_KEY_ALLOWED_ENDPOINTS,
         "DEFAULT_USER_ROLE": request.app.state.config.DEFAULT_USER_ROLE,
         "SESSION_IDLE_TIMEOUT": request.app.state.config.SESSION_IDLE_TIMEOUT,
+        "ENABLE_SIGNOUT_ON_CLOSE": request.app.state.config.ENABLE_SIGNOUT_ON_CLOSE,
         "ENABLE_USER_WEBHOOKS": request.app.state.config.ENABLE_USER_WEBHOOKS,
     }
 
