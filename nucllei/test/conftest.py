@@ -42,7 +42,7 @@ def _database_url() -> str:
 def _remove_container():
     try:
         client = docker.from_env()
-        client.containers.get(DOCKER_CONTAINER_NAME).remove(force=True)
+        client.containers.get(DOCKER_CONTAINER_NAME).remove(force=True, v=True)
     except Exception:
         pass
 
@@ -52,7 +52,7 @@ def _ensure_postgres() -> str:
     try:
         container = client.containers.get(DOCKER_CONTAINER_NAME)
         if container.status != "running":
-            container.remove(force=True)
+            container.remove(force=True, v=True)
             raise docker.errors.NotFound("container not running")
     except docker.errors.NotFound:
         client.containers.run(

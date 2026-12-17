@@ -105,11 +105,12 @@ private repo 前提で dev 用の資格情報も書く(本番の秘密は無い)
 - `.git/index.lock` が時々出るのは shell prompt の `gitstatusd` が握るため — stale なら `rm -f .git/index.lock`
   して commit を再試行(走っている git プロセスは無い)。
 - **pytest の postgres**: `nucllei/test/conftest.py` が docker で自動起動しセッション共有。
-  壊れたら `docker rm -f postgres-test-container-will-get-deleted` で確実に fresh になる。
+  壊れたら `docker rm -fv postgres-test-container-will-get-deleted` で確実に fresh になる。
+  片付けは匿名ボリューム(postgres イメージの VOLUME)ごと消す(`v=True` / `-v`)。付けないと 1 回 ~83MB ずつ溜まる。
   - **同時に 2 本走らせない**(2026-08-05 実害): コンテナ名がセッション共有の固定名なので、
     並行実行は同じコンテナを奪い合って**両方とも無言でハングする**(800 秒経っても
     終わらない。タイムアウトまで気づけない)。バックグラウンド実行を重ねたときに起きやすい。
-    復旧は `pkill -f "pytest nucllei/test"` + 上の `docker rm -f` → 1 本で回し直す。
+    復旧は `pkill -f "pytest nucllei/test"` + 上の `docker rm -fv` → 1 本で回し直す。
   - **podman 環境(2026-07-14 確認)**: usermod や root は不要。rootless の user socket を立てて
     docker-py に `DOCKER_HOST` で教えるだけ:
     ```sh
