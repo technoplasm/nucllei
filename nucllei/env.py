@@ -679,6 +679,17 @@ try:
 except Exception:
     FETCH_MAX_BYTES = 25 * 1024 * 1024
 
+# モデルへ送る画像 1 枚のバイト上限(data URL に載せる base64 前のバイト数)。超えた画像だけを送信直前
+# (utils/file_images._materialize)に縮めて再エンコードし、以内の画像は無加工で送る。上流はどれも 1 枚の
+# 上限を持ち(超えると 400 でターンが止まる)、画像は履歴として毎ターン再送されるので小さめに置く。既定 5 MiB。
+MODEL_IMAGE_MAX_BYTES = os.environ.get("MODEL_IMAGE_MAX_BYTES", "")
+try:
+    MODEL_IMAGE_MAX_BYTES = int(MODEL_IMAGE_MAX_BYTES)
+except Exception:
+    MODEL_IMAGE_MAX_BYTES = 5 * 1024 * 1024
+if MODEL_IMAGE_MAX_BYTES <= 0:
+    MODEL_IMAGE_MAX_BYTES = 5 * 1024 * 1024
+
 
 def parse_audio_input_max_minutes(raw: str | None, default: float = 120.0) -> float:
     """`AUDIO_INPUT_MAX_MINUTES` を読む。未設定は既定、正の数でなければ warning を出して既定。"""

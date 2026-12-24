@@ -847,6 +847,87 @@ def _raster_to_png(data: bytes) -> bytes:
     return buf.getvalue()
 
 
+# バイト上限に収めるとき (`fit_image_bytes`) に試す長辺 (px)。`CONVERTED_IMAGE_MAX_SIDE` から下げて
+# いき、最後の段でも収まらなければ諦める。JPEG の画質は固定
+FIT_IMAGE_SIDES = (CONVERTED_IMAGE_MAX_SIDE, 1536, 1024, 768, 512)
+FIT_JPEG_QUALITY = 85
+
+
+@dataclass(frozen=True)
+class FittedImage:
+    """`fit_image_bytes` の結果: 縮めて再エンコードしたバイト列と、元 / 後の寸法。"""
+
+    data: bytes
+    media_type: str
+    size: tuple[int, int]
+    source_size: tuple[int, int]
+
+
+def _flatten_to_rgb(image):
+    """JPEG に書ける mode (L / RGB) にする。アルファは白の上に重ねて落とす。"""
+    from PIL import Image
+
+    if image.mode in ("L", "RGB"):
+        return image
+    if image.mode == "P" and "transparency" in image.info:
+        image = image.convert("RGBA")
+    if "A" in image.getbands():
+        rgba = image.convert("RGBA")
+        background = Image.new("RGB", rgba.size, (255, 255, 255))
+        background.paste(rgba, mask=rgba.getchannel("A"))
+        return background
+    return image.convert("RGB")
+
+
+def fit_image_bytes(data: bytes, max_bytes: int) -> FittedImage:
+    """VLM に渡せる形式の画像を `max_bytes` 以下に縮めて再エンコードする (blocking — thread で
+    呼ぶ)。収まらない・読めなければ例外 (呼び手が注記に落とす)。
+
+    長辺を `FIT_IMAGE_SIDES` の順に縮め (拡大はしない)、各段で元が JPEG なら JPEG、それ以外は
+    PNG → JPEG (アルファは白で平坦化) の順に試して、最初に収まったものを返す。アニメーションは
+    先頭のフレーム。開く形式と画素数の上限は `_raster_to_png` と同じ作法。"""
+    from PIL import Image
+
+    with Image.open(
+        io.BytesIO(data), formats=("PNG", "JPEG", "WEBP", "GIF", "BMP")
+    ) as image:
+        if image.width * image.height > (Image.MAX_IMAGE_PIXELS or float("inf")):
+            raise ValueError(f"image too large ({image.width}x{image.height})")
+        source_format = image.format
+        source_size = image.size
+        image.load()
+        frame = image.copy()
+
+    formats = ("JPEG",) if source_format == "JPEG" else ("PNG", "JPEG")
+    smallest = None
+    for side in FIT_IMAGE_SIDES:
+        scaled = frame.copy()
+        scaled.thumbnail((side, side))
+        for fmt in formats:
+            if fmt == "PNG":
+                out = scaled
+                if out.mode not in ("1", "L", "LA", "P", "RGB", "RGBA"):
+                    out = out.convert("RGBA" if "A" in out.getbands() else "RGB")
+                params = {}
+            else:
+                out = _flatten_to_rgb(scaled)
+                params = {"quality": FIT_JPEG_QUALITY}
+            buf = io.BytesIO()
+            out.save(buf, format=fmt, **params)
+            if buf.tell() <= max_bytes:
+                return FittedImage(
+                    data=buf.getvalue(),
+                    media_type=f"image/{fmt.lower()}",
+                    size=scaled.size,
+                    source_size=source_size,
+                )
+            smallest = min(buf.tell(), smallest or buf.tell())
+    raise ValueError(
+        f"cannot fit {source_size[0]}x{source_size[1]} into {max_bytes} bytes "
+        f"(smallest {smallest} bytes at {FIT_IMAGE_SIDES[-1]}px)"
+    )
+
+
 async def convert_image_to_png(data: bytes, media_type: str) -> bytes:
     """`CONVERTED_IMAGE_TYPES` の画像を PNG にする。描けなければ例外 (呼び手が注記に落とす)。
 

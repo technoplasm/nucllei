@@ -14,9 +14,11 @@ context_images に文字列のまま永続し、送信直前のここが実体�
 そのチャットが続くかぎり毎ターンの送信ごとに走る。解決できなくなった参照は下記の
 とおり "(image unavailable)" に落ちる)。「参照 → バイト」の規則は `utils/image_refs.py` 一箇所(tool 側と
 共有。image_url の url は引数名を持たない保存済み文字列なので、先頭で振り分ける
-`resolve_ref` を通す — 表は image_refs の module docstring)で、ここは種別で分岐するだけ: 画像はそのまま data URL、PDF は指定ページ
-(既定 1)を PNG に画像化して data URL、SVG / TIFF / AVIF は PNG に変換して data URL(上流の VLM は
-png / jpeg / webp / gif / bmp しか受けない — 載せる形式の保証はここ 1 箇所、`_materialize`)。per-user のアクセス検査は file_id 経路だけ —
+`resolve_ref` を通す — 表は image_refs の module docstring)で、ここは種別で分岐するだけ: VLM が受ける形式の画像は
+そのまま、PDF は指定ページ(既定 1)を PNG に画像化、SVG / TIFF / AVIF は PNG に変換して、どれも data URL
+にする(上流の VLM は png / jpeg / webp / gif / bmp しか受けない)。上流は 1 枚のバイト上限も持つので、
+載せるバイト列が `MODEL_IMAGE_MAX_BYTES` を超えたものだけ縮めて再エンコードする(以内なら無加工)。
+載せる形式と大きさの保証はここ 1 箇所、`_materialize`。per-user のアクセス検査は file_id 経路だけ —
 URL / fs 参照の公開範囲は配備が `EXT_MOUNTS` に書いた物(= `/ext/` の配信元)/
 呼び出しユーザーの workspace が境界で、解決層が fail closed で持つ。
 
@@ -25,14 +27,14 @@ URL / fs 参照の公開範囲は配備が `EXT_MOUNTS` に書いた物(= `/ext/
 落とし該当チャットが恒久的に失敗するため、text パーツ "(image unavailable)" に置換する。
 全経路とも同一の置換にすることで、payload からアクセス不可と不存在を区別できない
 (存在有無をモデル経由で漏らさない)。読めたが画像に変換できなかったもの(壊れた SVG・描画の
-打ち切り・上記以外の image/*)だけは "(<名前>: 画像に変換できなかった (形式 …))" の注記にする
-(読めた後なので存在は漏れない — 何が渡らなかったかをモデルが言える)。文字列 content のメッセージと、
-VLM に渡せる形式の data URL は触らない(それ以外の形式の data URL は中身を読んで同じ出口を通す)。それ以外の形
+打ち切り・縮めても上限に収まらない画像・上記以外の image/*)だけは "(<名前>: 画像に変換できなかった (形式 …))"
+の注記にする(読めた後なので存在は漏れない — 何が渡らなかったかをモデルが言える)。文字列 content のメッセージと、
+VLM に渡せる形式で上限以内の data URL は触らない(それ以外の data URL は中身を読んで同じ出口を通す)。それ以外の形
 ("//host/..." プロトコル相対、http(s) 以外のスキーム、相対パス、"/ext/" でも sandbox でも
 ない "/" 始まり)も unavailable に倒す —
 headless API(`/api/chat/completions`)の image_url に外部 URL を渡した場合も同じ。
 
-読み出し + base64 エンコード + PDF 画像化は blocking なので thread にオフロードする
+読み出し + base64 エンコード + PDF 画像化 + 縮小は blocking なので thread にオフロードする
 (attachment dispatch と同じ方針 — event loop を塞がない)。
 """
 
@@ -56,12 +58,13 @@ from nucllei.utils.image_refs import (
     convert_image_to_png,
     detect_media_type,
     file_id_of_url,
+    fit_image_bytes,
     rasterize_pdf_page,
     resolve_ref,
     sniff_vlm_image_type,
     split_page,
 )
-from nucllei.env import SRC_LOG_LEVELS
+from nucllei.env import MODEL_IMAGE_MAX_BYTES, SRC_LOG_LEVELS
 
 log = logging.getLogger(__name__)
 log.setLevel(SRC_LOG_LEVELS["MAIN"])
@@ -84,6 +87,35 @@ def _unconvertible_note(name: str, media_type: str) -> _Note:
 
 def _to_data_url(content_type: str, raw: bytes) -> str:
     return f"data:{content_type};base64,{base64.b64encode(raw).decode('ascii')}"
+
+
+async def _image_data_url(media_type: str, raw: bytes, label: str, name: str) -> str:
+    """画像のバイト列を data URL にする。`MODEL_IMAGE_MAX_BYTES` 以内ならそのまま、超えたら
+    縮めて再エンコードする(`fit_image_bytes`)。収まらなければ注記 (`_Note`)。"""
+    if len(raw) <= MODEL_IMAGE_MAX_BYTES:
+        return _to_data_url(media_type, raw)
+    try:
+        fitted = await asyncio.to_thread(fit_image_bytes, raw, MODEL_IMAGE_MAX_BYTES)
+    except Exception as e:
+        log.warning(
+            f"file_images: image over MODEL_IMAGE_MAX_BYTES could not be shrunk ({label}, "
+            f"{len(raw)} bytes {media_type}, limit={MODEL_IMAGE_MAX_BYTES}): {e!r}"
+        )
+        return _unconvertible_note(name, media_type)
+    log.info(
+        f"file_images: shrank image to fit MODEL_IMAGE_MAX_BYTES ({label}): "
+        f"{len(raw)} bytes {fitted.source_size[0]}x{fitted.source_size[1]} {media_type} -> "
+        f"{len(fitted.data)} bytes {fitted.size[0]}x{fitted.size[1]} {fitted.media_type}"
+    )
+    return _to_data_url(fitted.media_type, fitted.data)
+
+
+def _data_url_decoded_size(url: str) -> int:
+    """data URL の中身のバイト数(base64 は長さからの見積もり — 実際以上に出る側)。"""
+    header, _, payload = url[5:].partition(",")
+    if ";base64" in header.lower():
+        return len(payload) * 3 // 4
+    return len(unquote_to_bytes(payload))
 
 
 def _data_url_media_type(url: str) -> str:
@@ -140,14 +172,15 @@ async def _materialize(
 ) -> str | None:
     """読めたバイト列を data URL にする。VLM に渡せる形式 (`VLM_IMAGE_TYPES`) の画像は
     そのまま、PDF は指定ページ(既定 1)を PNG 化、SVG / TIFF / AVIF (`CONVERTED_IMAGE_TYPES`)
-    は PNG に変換。変換できなかったもの・それ以外の画像は注記 (`_Note`) を返す。画像でも PDF
-    でもなければ None。
+    は PNG に変換。どの経路も載せるバイト列が `MODEL_IMAGE_MAX_BYTES` を超えたら縮めて
+    再エンコードする(`_image_data_url`)。変換できなかったもの・縮めても収まらないもの・それ以外の
+    画像は注記 (`_Note`) を返す。画像でも PDF でもなければ None。
 
     file_id 経路と "/" 参照経路の共通の出口 — 添付 PDF も feed_image が
     "/api/v1/files/{id}/content#page=N" で積む(File を作らない、#139)ので、
-    ページ画像化は経路によらずここ 1 箇所。上流が受けない形式を image_url に載せない保証も
-    ここ 1 箇所に置く: チャットの添付、feed_image の context_images、DB から送り直される履歴の
-    画像はどれもここを通る。image_url に載せる型は実バイト (magic) で決める — 申告が SVG で
+    ページ画像化は経路によらずここ 1 箇所。上流が受けない形式・大きさを image_url に載せない
+    保証もここ 1 箇所に置く: チャットの添付、feed_image の context_images、DB から送り直される
+    履歴の画像はどれもここを通る。image_url に載せる型は実バイト (magic) で決める — 申告が SVG で
     中身が PNG なら PNG として送り、申告が PNG で中身が違えば画像として送らない。
     """
     media_type = detect_media_type(loaded)
@@ -157,10 +190,10 @@ async def _materialize(
         except Exception:
             log.exception(f"file_images: pdf rasterize failed ({label}, page={page})")
             return None
-        return _to_data_url("image/png", png)
+        return await _image_data_url("image/png", png, label, name)
     vlm_type = sniff_vlm_image_type(loaded.data)
     if vlm_type:
-        return _to_data_url(vlm_type, loaded.data)
+        return await _image_data_url(vlm_type, loaded.data, label, name)
     if media_type is None:
         log.warning(
             f"file_images: reference is neither image nor pdf ({label}, "
@@ -176,7 +209,7 @@ async def _materialize(
                 f"media_type={media_type}): {e!r}"
             )
         else:
-            return _to_data_url("image/png", png)
+            return await _image_data_url("image/png", png, label, name)
     else:
         log.warning(
             f"file_images: image type not accepted by the model ({label}, "
@@ -192,7 +225,8 @@ async def inline_internal_image_urls(
 
     messages を破壊的に書き換えて同じ list を返す。変換できない内部 file URL /
     絶対 URL / "/" 始まり参照パーツ(およびどの名前空間でもない URL)は text
-    "(image unavailable)" に置換(冒頭 docstring 参照)。VLM に渡せる形式の data URL は無変更。
+    "(image unavailable)" に置換(冒頭 docstring 参照)。VLM に渡せる形式で
+    `MODEL_IMAGE_MAX_BYTES` 以内の data URL は無変更。
 
     cache: 呼び出しをまたいで data URL(変換不能の None も)を使い回す dict。tool
     ループの追撃は毎周 content_blocks から messages を作り直すので、渡さないと同じ
@@ -305,9 +339,12 @@ async def inline_internal_image_urls(
             if file_id:
                 data_url = await load(file_id, page)
             elif url.startswith("data:"):
-                # 既に実体。VLM に渡せる形式ならそのまま送る(触らない)。それ以外
-                # (headless API の data:image/svg+xml 等)は中身を読んで同じ出口へ
-                if _data_url_media_type(url) in VLM_IMAGE_TYPES:
+                # 既に実体。VLM に渡せる形式で上限以内ならそのまま送る(触らない)。それ以外
+                # (headless API の data:image/svg+xml・大きすぎる画像等)は中身を読んで同じ出口へ
+                if (
+                    _data_url_media_type(url) in VLM_IMAGE_TYPES
+                    and _data_url_decoded_size(url) <= MODEL_IMAGE_MAX_BYTES
+                ):
                     continue
                 data_url = await load_data_url(url)
             else:
